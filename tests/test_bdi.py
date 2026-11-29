@@ -216,6 +216,19 @@ class BDIPlannerTests(unittest.TestCase):
         self.assertFalse(execute_action(world, citizen, buy_land))
         self.assertIsNone(available_lot.land_owner)
 
+    def test_active_multistep_intention_receives_persistence_bonus(self):
+        world = World(seed=137, n_pop=1)
+        citizen = world.citizens[0]
+        world.set_cash(citizen, 5_000_000.0)
+        state = BDIState()
+        update_beliefs(world, citizen, state)
+        baseline_goals = {g.id: g.priority for g in form_goals(world, citizen, state)}
+
+        state.intention = Intention("own_a_home", ("buy_land", "build_house"), world.day, next_step=1)
+        committed_goals = {g.id: g.priority for g in form_goals(world, citizen, state)}
+
+        self.assertGreater(committed_goals["own_a_home"], baseline_goals["own_a_home"])
+
 
 if __name__ == "__main__":
     unittest.main()

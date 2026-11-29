@@ -1610,25 +1610,6 @@ class World:
             c.job = None
         self.citizens.remove(c)
         if heir:
-            for loan in list(c.loans):
-                c.loans.remove(loan)
-                loan.borrower = heir
-                heir.loans.append(loan)
-        else:
-            for loan in list(c.loans):
-                self.default_loan(loan)
-        if heir:
-            heir.cash += c.cash
-            heir.savings += c.savings
-            for s, h in c.hold.items():
-                if s in heir.hold:
-                    u = heir.hold[s][0] + h[0]
-                    heir.hold[s] = [u, (heir.hold[s][0] * heir.hold[s][1] + h[0] * h[1]) / u]
-                else:
-                    heir.hold[s] = h
-            for h in c.houses:
-                h.owner = heir
-                heir.houses.append(h)
             if c.business:
                 b = c.business
                 if heir.business is None:
@@ -1644,7 +1625,25 @@ class World:
                     c.business = None
                 else:
                     self.close_business(b, quiet=True)
+            for loan in list(c.loans):
+                c.loans.remove(loan)
+                loan.borrower = heir
+                if loan not in heir.loans:
+                    heir.loans.append(loan)
+            heir.cash += c.cash
+            heir.savings += c.savings
+            for s, h in c.hold.items():
+                if s in heir.hold:
+                    u = heir.hold[s][0] + h[0]
+                    heir.hold[s] = [u, (heir.hold[s][0] * heir.hold[s][1] + h[0] * h[1]) / u]
+                else:
+                    heir.hold[s] = h
+            for h in c.houses:
+                h.owner = heir
+                heir.houses.append(h)
         else:
+            for loan in list(c.loans):
+                self.default_loan(loan)
             self.bank.deposits -= c.savings
             self.bank.equity += c.savings
             for h in c.houses:
@@ -1948,7 +1947,7 @@ class World:
         c.houses.append(home)
         if c.home is None and home.free > 0:
             self.move_in(c, home)
-        c.think(f"Membangun rumah di lahan sendiri dengan kontraktor seharga {rp(BUILD_COST)}.")
+        c.think(f"Membangun rumah di lahan sendiri dengan kontraktor seharga {rp(contract_price)}.")
         self.log("good", "RUMAH BARU DIBANGUN",
                  f"{c.first} · biaya bangunan {rp(contract_price)}")
         return home
@@ -2038,14 +2037,15 @@ class World:
     @ledgered_transaction("house_purchase", "counterpart:house_transfer",
                           track_world_collections=True)
     def buy_house(self, c, house):
-        """Beli rumah dari pemilik saat ini atau pemerintah dengan uang tunai/KPR."""
+        """Beli rumah dari pemilik saat ini, bank, atau pemerintah dengan uang tunai/KPR."""
         if (c not in self.citizens or not is_adult(c)
-                or house not in self.houses or house.bank_owned
+                or house not in self.houses
                 or house.owner is c
                 or getattr(house, "construction_until", -1) > self.day
                 or (house.owner is not None
                     and self.day - getattr(house, "last_sale_day", -360) < 30)):
             return False
+        was_bank_owned = bool(house.bank_owned)
         price = house.value
         fee = price * 0.01
         liquid = c.cash + c.savings
@@ -2083,6 +2083,14 @@ class World:
             if seller.home is house:
                 house.occupants.remove(seller)
                 seller.home = None
+        elif was_bank_owned:
+            self.bank.cash += price
+            self.bank.repossessed_assets = max(
+                0.0, self.bank.repossessed_assets - house.bank_value
+            )
+            self.bank.equity += price - house.bank_value
+            house.bank_owned = False
+            house.bank_value = 0.0
         else:
             self.gov_in(price)
         self.gov_in(fee)
@@ -2096,7 +2104,11 @@ class World:
             c.home = None
         if should_move and house.free > 0:
             self.move_in(c, house)
-        c.think(f"Membeli rumah dari {seller.first if seller else 'pemerintah'} seharga {rp(price)}.")
+        seller_label = (
+            seller.first if seller
+            else ("bank" if was_bank_owned else "pemerintah")
+        )
+        c.think(f"Membeli rumah dari {seller_label} seharga {rp(price)}.")
         self.log("info", f"{c.first.upper()} MEMBELI RUMAH", f"Harga {rp(price)} · pajak transaksi {rp(fee)}")
         return True
 
@@ -2571,7 +2583,6 @@ class World:
         stock = [
             h for h in self.houses
             if h.owner is not c
-            and not h.bank_owned
             and getattr(h, "construction_until", -1) <= self.day
             and (h.owner is None
                  or self.day - getattr(h, "last_sale_day", -360) >= 30)
@@ -2601,7 +2612,17 @@ class World:
         if not is_adult(c):
             return
         owned = [lot for lot in self.lots if lot.land_owner is c and lot.building is None]
-        if not owned or c.cash + c.savings < BUILD_COST + max(c.est_exp, 2_000_000):
+        if not owned:
+            return
+        builders = [
+            business for business in self.businesses
+            if business.market_product == "construction"
+            and business.service_inventory.get("construction", 0.0) >= 1.0
+        ]
+        if not builders:
+            return
+        min_gross_cost = min(b.price for b in builders) * (1.0 + self.policy.tax_ppn)
+        if c.cash + c.savings < min_gross_cost + max(c.est_exp, 2_000_000):
             return
         if self.rng.random() > 0.25 * (0.5 + c.patience) * (1 - 0.5 * c.depression):
             return
@@ -2639,6 +2660,7 @@ class World:
             and (c.job is None or r.random() < 0.03)
         ]
         r.shuffle(seekers)
+        seekers.sort(key=lambda c: round(self.social_reputation(c), 3), reverse=True)
         for c in seekers:
             emps = [e for e in emps if e.vacancies > 0]
             if not emps:
@@ -2921,10 +2943,13 @@ class World:
             raise ValueError("Usaha tidak terdaftar atau tidak memiliki resep produksi.")
         if business is None:
             self.import_supply_remaining = dict(DAILY_IMPORT_CAPACITY)
-        producers = (
-            [business] if business is not None
-            else [item for item in self.businesses if item.kind in PRODUCTION_RECIPES]
-        )
+        if business is not None:
+            producers = [business]
+        else:
+            producers = [item for item in self.businesses if item.kind in PRODUCTION_RECIPES]
+            if len(producers) > 1:
+                offset = self.day % len(producers)
+                producers = producers[offset:] + producers[:offset]
         for firm in producers:
             firm.age_days += 1
             recipe = PRODUCTION_RECIPES[firm.kind]
@@ -3498,7 +3523,11 @@ class World:
         if mayor is None:
             self.next_election_day = min(self.next_election_day, self.day)
             return
-        capital_target = 0.08 * self.bank.loan_book
+        capital_target = (
+            0.08 * self.bank.loan_book
+            if self.bank.loan_book > 0
+            else 10_000_000.0
+        )
         capital_gap = max(0.0, capital_target - self.bank.equity)
         bailout = min(capital_gap, max(0.0, self.treasury - 100_000_000))
         if bailout:
@@ -3558,13 +3587,19 @@ class World:
             self.weekly_start()
         self.job_market()
         self.production_cycle()
-        for b in self.businesses:
-            if b.kind == "showroom":
-                self.showroom_daily(b)
+        showrooms = [b for b in self.businesses if b.kind == "showroom"]
+        if len(showrooms) > 1:
+            offset = d % len(showrooms)
+            showrooms = showrooms[offset:] + showrooms[:offset]
+        for b in showrooms:
+            self.showroom_daily(b)
+        shops = [b for b in self.businesses if b.kind == "shop"]
+        if len(shops) > 1:
+            offset = d % len(shops)
+            shops = shops[offset:] + shops[:offset]
         targets = {}
-        for b in self.businesses:
-            if b.kind == "shop":
-                targets[b] = self.shop_restock(b)
+        for b in shops:
+            targets[b] = self.shop_restock(b)
         order = list(self.citizens)
         r.shuffle(order)
         for c in order:

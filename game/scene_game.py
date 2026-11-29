@@ -69,6 +69,8 @@ class GameScene:
         self.hover_lot = None
         self.note = None            # pesan singkat (mis. "TERSIMPAN")
         self.note_t = 0.0
+        self.last_autosave_day = world.day
+        self.autosave_elapsed = 0.0
 
     # ================================================================== aksi
     def select_citizen(self, c):
@@ -106,6 +108,14 @@ class GameScene:
         paused = bool(self.prompt) or self.menu_open
         if speed and not paused:
             self.world.advance(dt * SIM_HOURS_PER_SECOND * speed)
+        self.autosave_elapsed += dt
+        if (self.world.day - self.last_autosave_day >= 30
+                and self.autosave_elapsed >= 30.0):
+            autosave = getattr(self.app, "autosave_world", None)
+            if callable(autosave) and autosave(self.world):
+                self.last_autosave_day = self.world.day
+                self.autosave_elapsed = 0.0
+                self.say("AUTOSAVE TERSIMPAN")
         self.cv.update(dt, 0 if paused else speed)
         self.update_toast(dt)
         if self.note:
@@ -423,9 +433,11 @@ class GameScene:
                 ui.text("Warga tidak ditemukan.", (area.x + 4, area.y + 8), MUTED, "xs")
             row_h = 24
             off = ui.scroll_area("people", area, len(citizens) * row_h)
+            prev_clip = ui.screen.get_clip()
+            ui.screen.set_clip(area)
             for i, q in enumerate(citizens):
                 row_y = area.y + i * row_h - off
-                if row_y < area.y or row_y + row_h > area.bottom:
+                if row_y + row_h <= area.y or row_y >= area.bottom:
                     continue
                 row = pygame.Rect(area.x, row_y, area.w - 8, row_h - 2)
                 hot = ui.hot(row)
@@ -433,6 +445,7 @@ class GameScene:
                 ui.text(f"{i + 1:>3}. {q.name[:14]}", (row.x + 4, row.y + 4), INK, "xs")
                 ui.text(rp(q.networth), (row.right - 4, row.y + 4), GREEN, "xs", "r")
                 ui.hits.append((row, lambda p, q=q: setattr(self, "sel", q)))
+            ui.screen.set_clip(prev_clip)
             ui.scrollbar("people", area, len(citizens) * row_h)
             return
         ui.text("PROFIL TERBUKA DI JENDELA TENGAH", (x, y), MUTED, "xs")
@@ -552,10 +565,12 @@ class GameScene:
             planned = intention["goal_id"] if intention else "tidak ada"
             ui.text(f"Tujuan: {goal[:28]}", (left, bottom + 16), MUTED, "xs")
             ui.text(f"Niat: {planned[:28]}", (left, bottom + 32), MUTED, "xs")
+            exp_tag = " · uji harga" if observation["experiment"] else ""
             ui.text(
                 f"{observation['learning']['contexts']} konteks · "
                 f"{len(observation['validated_claims'])} klaim · "
-                f"{len(observation['social']['relations'])} relasi",
+                f"{len(observation['social']['relations'])} relasi · "
+                f"{len(observation['social']['organizations'])} org{exp_tag}",
                 (left, bottom + 48),
                 MUTED, "xs",
             )
@@ -578,9 +593,11 @@ class GameScene:
         ev = list(reversed(w.events))
         rh = 46
         off = ui.scroll_area("news", A, len(ev) * rh)
+        prev_clip = ui.screen.get_clip()
+        ui.screen.set_clip(A)
         for i, (eid, kind, title, sub) in enumerate(ev):
             y = A.y + i * rh - off
-            if y < A.y or y + rh > A.bottom:
+            if y + rh <= A.y or y >= A.bottom:
                 continue
             col = {"good": SOFT_G, "bad": SOFT_R, "info": SOFT_B}[kind]
             r = pygame.Rect(A.x, y, A.w - 8, rh - 4)
@@ -590,6 +607,7 @@ class GameScene:
             ui.sprite(a.chart[icon], (r.x + 6, r.y + 6), 2)
             ui.bmp(title[:22], (r.x + 30, r.y + 6), 1, INK)
             ui.text(sub[:30], (r.x + 30, r.y + 22), (60, 56, 80), "xs")
+        ui.screen.set_clip(prev_clip)
         ui.scrollbar("news", A, len(ev) * rh)
 
     # ---- tooltip bangunan
@@ -792,6 +810,9 @@ class GameScene:
             self.tab = 1
         elif k == pygame.K_n:
             self.tab = 2
+        elif k in (pygame.K_F1, pygame.K_h):
+            self.menu_open = True
+            self.menu_page = "help"
         elif k == pygame.K_F5:
             self.app.save_world(self.world)
         elif k == pygame.K_m and self.sel:

@@ -47,6 +47,64 @@ def draw_options(ui, app, r):
     ui.text("Berlaku untuk kota yang dibuat setelah ini.", (r.x + 30, y + 54), MUTED, "xs")
 
 
+def draw_help(ui, r):
+    """Panel panduan ringkas kontrol & mekanik simulasi."""
+    ui.shadow_panel(r, "cream")
+    ui.bmp("PANDUAN RUPIAHVILLE", (r.centerx, r.y + 18), 2, INK, "c")
+    sections = (
+        ("KONTROL UTAMA", (
+            "SPASI: Jeda/Lanjut  ·  1-5: Kecepatan (1x-100x)",
+            "Seret peta / Panah / Shift+Roda: Geser kamera kota",
+            "Klik warga atau gedung: Lihat profil & detail usaha",
+            "F5: Simpan cepat (Slot 1)  ·  F11: Layar penuh  ·  ESC: Menu",
+        )),
+        ("JENDELA & LAYAR", (
+            "P: Bursa Efek (saham & kripto)  ·  E: Dasbor makro",
+            "K: Kebijakan & pajak  ·  B: Daftar usaha  ·  R: Properti",
+            "L: Layer peta  ·  W: Warga  ·  N: Berita  ·  M: Set uang warga",
+        )),
+        ("CARA KERJA EKONOMI", (
+            "Semua warga mulai dari Rp0. Uang berputar lewat gaji, usaha,",
+            "bank, properti, pajak, bansos, dan bursa efek.",
+            "Warga otonom belajar dari pengalaman, membentuk tujuan,",
+            "relasi sosial, koperasi dagang, serta mewariskan aset.",
+        )),
+    )
+    y = r.y + 56
+    for heading, lines in sections:
+        ui.bmp(heading, (r.x + 28, y), 1, GREEN)
+        y += 18
+        for line in lines:
+            ui.text(line, (r.x + 28, y), INK, "xs")
+            y += 18
+        y += 10
+
+
+def draw_save_slots(ui, app, r, world=None, on_done=None):
+    """Panel manajemen multi-slot save & autosave."""
+    ui.shadow_panel(r, "cream")
+    title = "SIMPAN / MUAT SLOT" if world is not None else "MUAT SIMULASI"
+    ui.bmp(title, (r.centerx, r.y + 18), 2, INK, "c")
+    y = r.y + 58
+    for label, slot, path in app.save_slots():
+        exists = path.is_file()
+        row = pygame.Rect(r.x + 24, y, r.w - 48, 48)
+        ui.panel(row, "dark", 1)
+        ui.bmp(label.upper(), (row.x + 12, row.y + 8), 1, SOFT_Y if exists else WHITE)
+        status = "Tersedia" if exists else "Kosong"
+        ui.text(status, (row.x + 12, row.y + 24), SOFT_G if exists else (170, 172, 196), "xs")
+        if world is not None and slot != "autosave":
+            def do_save(p=path):
+                if app.save_world(world, path=p) and on_done:
+                    on_done()
+            ui.button((row.right - 168, row.y + 9, 76, 30), "SIMPAN", do_save, "new_city", 1)
+        if exists:
+            def do_load(p=path):
+                app.load_game(path=p)
+            ui.button((row.right - 84, row.y + 9, 74, 30), "MUAT", do_load, "load_seed", 1)
+        y += 58
+
+
 # ======================================================================= start menu
 class StartMenu:
     def __init__(self, app):
@@ -109,6 +167,16 @@ class StartMenu:
             r.center = (cx, 400)
             draw_options(ui, self.app, r)
             ui.button((r.centerx - 90, r.bottom - 52, 180, 38), "KEMBALI", lambda: setattr(self, "page", "main"), "exit", 2)
+        elif self.page == "help":
+            r = pygame.Rect(0, 0, 560, 440)
+            r.center = (cx, 400)
+            draw_help(ui, r)
+            ui.button((r.centerx - 90, r.bottom - 48, 180, 36), "KEMBALI", lambda: setattr(self, "page", "main"), "exit", 2)
+        elif self.page == "saves":
+            r = pygame.Rect(0, 0, 460, 370)
+            r.center = (cx, 400)
+            draw_save_slots(ui, self.app, r)
+            ui.button((r.centerx - 90, r.bottom - 48, 180, 36), "KEMBALI", lambda: setattr(self, "page", "main"), "exit", 2)
         else:
             self.draw_main(screen, cx)
         ui.bmp("V2 · ESC KELUAR", (12, H - 20), 1, (170, 172, 196))
@@ -141,14 +209,16 @@ class StartMenu:
         bw, bh = 192, 54
         y = 292
         rects = []
-        has_save = self.app.has_save()
+        has_save = self.app.has_any_save() if hasattr(self.app, "has_any_save") else self.app.has_save()
         items = [("new_city", self.new_city), ("options", lambda: setattr(self, "page", "options")),
                  ("exit", self.app.quit)]
         for key, cb in items:
             self.sprite_button(pygame.Rect(cx - bw // 2, y, bw, bh), key, cb)
             y += bh + 10
         if has_save:
-            ui.button((cx - bw // 2, y, bw, 40), "LANJUTKAN SAVE", self.app.load_game, "new_city", 1, tip="Muat simpanan terakhir (F5 saat bermain)")
+            ui.button((cx - bw // 2, y, bw, 36), "MUAT SAVE", lambda: setattr(self, "page", "saves"), "new_city", 1, tip="Muat Slot 1-3 atau Autosave")
+            y += 42
+        ui.button((cx - bw // 2, y, bw, 34), "PANDUAN", lambda: setattr(self, "page", "help"), "load_seed", 1, tip="Kontrol & penjelasan simulasi")
 
     def new_city(self):
         self.app.new_game(int(self.seed_text))
@@ -159,7 +229,7 @@ class StartMenu:
     def event(self, e):
         if e.type == pygame.KEYDOWN:
             if e.key == pygame.K_ESCAPE:
-                if self.page == "options":
+                if self.page != "main":
                     self.page = "main"
                 else:
                     self.app.quit()
@@ -183,24 +253,33 @@ def draw_pause(app, sc):
         draw_options(ui, app, r)
         ui.button((r.centerx - 90, r.bottom - 52, 180, 38), "KEMBALI", lambda: setattr(sc, "menu_page", "main"), "exit", 2)
         return
-    r = pygame.Rect(0, 0, 360, 380)
+    if sc.menu_page == "help":
+        r = pygame.Rect(0, 0, 560, 440)
+        r.center = (cx, H // 2)
+        draw_help(ui, r)
+        ui.button((r.centerx - 90, r.bottom - 48, 180, 36), "KEMBALI", lambda: setattr(sc, "menu_page", "main"), "exit", 2)
+        return
+    if sc.menu_page == "saves":
+        r = pygame.Rect(0, 0, 460, 370)
+        r.center = (cx, H // 2)
+        draw_save_slots(ui, app, r, world=sc.world, on_done=lambda: setattr(sc, "menu_open", False))
+        ui.button((r.centerx - 90, r.bottom - 48, 180, 36), "KEMBALI", lambda: setattr(sc, "menu_page", "main"), "exit", 2)
+        return
+    r = pygame.Rect(0, 0, 360, 430)
     r.center = (cx, H // 2)
     ui.shadow_panel(r, "cream")
     ui.bmp("MENU JEDA", (cx, r.y + 20), 2, INK, "c")
     ui.bmp(f"SEED {sc.world.seed}", (cx, r.y + 48), 1, MUTED, "c")
-    y = r.y + 76
-
-    def save_and_resume():
-        if app.save_world(sc.world):
-            sc.menu_open = False
+    y = r.y + 74
 
     for label, color, cb in (
             ("LANJUTKAN", "new_city", lambda: setattr(sc, "menu_open", False)),
-            ("SIMPAN GAME", "load_seed", save_and_resume),
+            ("SIMPAN / MUAT", "load_seed", lambda: setattr(sc, "menu_page", "saves")),
             ("OPSI", "options", lambda: setattr(sc, "menu_page", "options")),
+            ("PANDUAN", "load_seed", lambda: setattr(sc, "menu_page", "help")),
             ("MENU UTAMA", "exit", app.go_menu),
             ("KELUAR GAME", "exit", app.quit)):
-        ui.button((cx - 130, y, 260, 46), label, cb, color, 2)
-        y += 56
+        ui.button((cx - 130, y, 260, 42), label, cb, color, 2)
+        y += 50
     if sc.note:
         ui.bmp(sc.note, (cx, r.bottom - 20), 1, SOFT_R, "c")

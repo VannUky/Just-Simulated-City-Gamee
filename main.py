@@ -43,7 +43,9 @@ from game.scene_game import GameScene, W, H
 
 ROOT = Path(__file__).resolve().parent
 ASSET_DIR = ROOT / "assets"
-SAVE_PATH = ROOT / "saves" / "slot1.sav"
+SAVE_DIR = ROOT / "saves"
+SAVE_PATH = SAVE_DIR / "slot1.sav"
+AUTOSAVE_PATH = SAVE_DIR / "autosave.sav"
 SAVE_FORMAT = "rupiahville-save"
 SAVE_SCHEMA_VERSION = 4
 
@@ -211,8 +213,26 @@ class App:
             pygame.display.toggle_fullscreen()
 
     # ---- simpan / muat
-    def has_save(self):
-        return SAVE_PATH.is_file()
+    def slot_path(self, slot=1):
+        if slot == "autosave":
+            return AUTOSAVE_PATH
+        if slot == 1:
+            return SAVE_PATH
+        return SAVE_DIR / f"slot{int(slot)}.sav"
+
+    def save_slots(self):
+        return [
+            ("Slot 1", 1, self.slot_path(1)),
+            ("Slot 2", 2, self.slot_path(2)),
+            ("Slot 3", 3, self.slot_path(3)),
+            ("Autosave", "autosave", self.slot_path("autosave")),
+        ]
+
+    def has_save(self, slot=1):
+        return self.slot_path(slot).is_file()
+
+    def has_any_save(self):
+        return any(path.is_file() for _, _, path in self.save_slots())
 
     def notify(self, message):
         show_message = getattr(self.scene, "say", None)
@@ -221,11 +241,12 @@ class App:
             return
         show_message(message)
 
-    def save_world(self, world):
-        temp_path = SAVE_PATH.with_name(SAVE_PATH.name + ".tmp")
+    def save_world(self, world, path=None, quiet=False):
+        target_path = SAVE_PATH if path is None else Path(path)
+        temp_path = target_path.with_name(target_path.name + ".tmp")
         previous_limit = sys.getrecursionlimit()
         try:
-            SAVE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
             if previous_limit < 20000:
                 sys.setrecursionlimit(20000)
             with temp_path.open("wb") as f:
@@ -238,7 +259,7 @@ class App:
                 pickle.dump(payload, f, protocol=4)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(temp_path, SAVE_PATH)
+            os.replace(temp_path, target_path)
         except (OSError, pickle.PickleError, AttributeError, TypeError,
                 ValueError, RecursionError, OverflowError) as err:
             try:
@@ -246,22 +267,29 @@ class App:
             except FileNotFoundError:
                 pass
             except OSError as cleanup_error:
-                self.notify(f"GAGAL MENYIMPAN: {err}; file sementara gagal dihapus: {cleanup_error}")
+                if not quiet:
+                    self.notify(f"GAGAL MENYIMPAN: {err}; file sementara gagal dihapus: {cleanup_error}")
                 return False
-            self.notify(f"GAGAL MENYIMPAN: {err}")
+            if not quiet:
+                self.notify(f"GAGAL MENYIMPAN: {err}")
             return False
         finally:
             if sys.getrecursionlimit() != previous_limit:
                 sys.setrecursionlimit(previous_limit)
-        self.notify("GAME TERSIMPAN")
+        if not quiet:
+            self.notify("GAME TERSIMPAN")
         return True
 
-    def load_game(self):
+    def autosave_world(self, world):
+        return self.save_world(world, path=AUTOSAVE_PATH, quiet=True)
+
+    def load_game(self, path=None):
+        source_path = SAVE_PATH if path is None else Path(path)
         try:
             previous_limit = sys.getrecursionlimit()
             if previous_limit < 20000:
                 sys.setrecursionlimit(20000)
-            with open(SAVE_PATH, "rb") as f:
+            with open(source_path, "rb") as f:
                 payload = RestrictedSaveUnpickler(f).load()
             world, ledger_schema_version = _decode_save_payload(payload)
         except (OSError, EOFError, pickle.UnpicklingError, AttributeError,

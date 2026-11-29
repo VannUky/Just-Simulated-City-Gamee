@@ -178,6 +178,20 @@ class CitizenProfileLayoutTests(unittest.TestCase):
         button_top = max(rect.top for rect in scene.ui.button_rects)
         self.assertLessEqual(max(observation_positions) + 12, button_top)
 
+    def test_help_shortcut_opens_panduan_menu(self):
+        scene = object.__new__(GameScene)
+        scene.prompt = None
+        scene.sel = None
+        scene.tab = 0
+        scene.people_search_focus = False
+        scene.menu_open = False
+        scene.menu_page = "main"
+        scene.window = None
+
+        scene.event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F1, unicode=""))
+        self.assertTrue(scene.menu_open)
+        self.assertEqual(scene.menu_page, "help")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -729,6 +729,86 @@ class EconomyCoreTests(unittest.TestCase):
         self.assertEqual(world.reconcile_ledger(), {})
         self.assertGreater(world.gig_count, 0)
 
+    def test_estate_settlement_transfers_business_liquidation_to_heir_when_heir_owns_business(self):
+        world = World(seed=51, n_pop=2)
+        deceased, heir = world.citizens
+        world.set_cash(deceased, 60_000_000)
+        world.set_cash(heir, 60_000_000)
+        self.assertTrue(world.found_business(deceased, "farm", force=True))
+        self.assertTrue(world.found_business(heir, "shop", force=True))
+        biz = deceased.business
+        if biz.loan is not None:
+            world.end_loan(biz.loan)
+            biz.loan = None
+        world._initialize_ledger()
+        for _ in range(5):
+            world.record_social_interaction(deceased, heir, "friend", True, "trusted")
+        pid = world.propose_partnership(deceased, heir)
+        self.assertTrue(world.respond_partnership(heir, pid, True))
+        expected_liquidation = max(0.0, biz.cash + biz.inventory_value + biz.equipment_value * 0.5)
+        expected_heir_cash = heir.cash + deceased.cash + expected_liquidation
+
+        self.assertTrue(world.remove_citizen(deceased, inherit=True, cause="meninggal"))
+        self.assertAlmostEqual(heir.cash, expected_heir_cash)
+        self.assertEqual(world.reconcile_ledger(), {})
+
+    def test_government_recapitalizes_bank_even_when_loan_book_is_zero(self):
+        world = World(seed=52, n_pop=4)
+        world.day = DPY
+        world.treasury = 1_000_000_000
+        world.bank.loan_book = 0.0
+        world.bank.equity = -20_000_000.0
+        world._initialize_ledger()
+
+        world.government_cycle()
+
+        self.assertGreater(world.bank.equity, 0.0)
+        self.assertEqual(world.reconcile_ledger(), {})
+
+    def test_foreclosed_bank_owned_house_can_be_purchased_and_reconciles(self):
+        world = World(seed=53, n_pop=2)
+        borrower, buyer = world.citizens
+        house = world.houses[0]
+        house.owner = borrower
+        borrower.houses.append(house)
+        loan = world.make_loan(borrower, 20_000_000, 0.1, 240, "mortgage", house)
+        world.default_loan(loan)
+        self.assertTrue(house.bank_owned)
+        self.assertGreater(world.bank.repossessed_assets, 0.0)
+
+        price = house.value
+        fee = price * 0.01
+        world.set_cash(buyer, price + fee)
+        bank_cash_before = world.bank.cash
+
+        self.assertTrue(world.buy_house(buyer, house))
+        self.assertFalse(house.bank_owned)
+        self.assertEqual(house.bank_value, 0.0)
+        self.assertIs(house.owner, buyer)
+        self.assertAlmostEqual(world.bank.repossessed_assets, 0.0)
+        self.assertAlmostEqual(world.bank.cash, bank_cash_before + price)
+        self.assertEqual(world.reconcile_ledger(), {})
+
+    def test_production_cycle_rotates_input_access_among_competing_firms(self):
+        world = World(seed=54, n_pop=4)
+        owners = world.citizens[:2]
+        for owner in owners:
+            world.set_cash(owner, 250_000_000)
+            self.assertTrue(world.found_business(owner, "car_factory", force=True))
+            owner.business.input_inventory.clear()
+            owner.business.input_costs.clear()
+        world._initialize_ledger()
+        first, second = owners[0].business, owners[1].business
+        produced_second = False
+        for day in range(1, 20):
+            world.day = day
+            world.production_cycle()
+            if second.prod > 0:
+                produced_second = True
+                break
+        self.assertTrue(produced_second)
+        self.assertEqual(world.reconcile_ledger(), {})
+
 
 if __name__ == "__main__":
     unittest.main()

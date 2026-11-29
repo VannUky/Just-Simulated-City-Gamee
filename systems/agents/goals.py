@@ -220,6 +220,11 @@ def form_goals(world, citizen, state):
                 created_day=world.day,
             ))
 
+    if state.intention is not None and state.intention.status == "active" and state.intention.next_step > 0:
+        for goal in goals:
+            if goal.id == state.intention.goal_id:
+                goal.priority = _clamp(goal.priority + 0.15)
+
     state.desires = sorted(
         goals, key=lambda goal: (-goal.priority, goal.id)
     )

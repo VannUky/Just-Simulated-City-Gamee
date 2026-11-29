@@ -334,6 +334,34 @@ class AppSaveTests(unittest.TestCase):
                 self.assertEqual(len(loaded.loans), len(world.loans))
                 self.assertIs(loaded.citizens[0].business.owner, loaded.citizens[0])
 
+    def test_autosave_and_custom_slot_save_load(self):
+        world = World(seed=26, n_pop=6)
+        with tempfile.TemporaryDirectory() as directory:
+            save_dir = Path(directory) / "saves"
+            slot1 = save_dir / "slot1.sav"
+            slot2 = save_dir / "slot2.sav"
+            autosave = save_dir / "autosave.sav"
+            with patch("main.SAVE_DIR", save_dir), patch("main.SAVE_PATH", slot1), patch(
+                    "main.AUTOSAVE_PATH", autosave):
+                app = self.make_app()
+                self.assertTrue(app.autosave_world(world))
+                self.assertTrue(autosave.is_file())
+                self.assertEqual(app.scene.messages, [])
+
+                self.assertTrue(app.save_world(world, path=slot2))
+                self.assertTrue(slot2.is_file())
+
+                def create_scene(app, loaded):
+                    scene = MessageScene()
+                    scene.world = loaded
+                    return scene
+
+                with patch("main.GameScene", side_effect=create_scene):
+                    self.assertTrue(app.load_game(path=autosave))
+                    self.assertEqual(app.scene.world.seed, world.seed)
+                    self.assertTrue(app.load_game(path=slot2))
+                    self.assertEqual(app.scene.world.seed, world.seed)
+
 
 if __name__ == "__main__":
     unittest.main()

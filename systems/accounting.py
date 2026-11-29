@@ -22,9 +22,30 @@ _BUSINESS_FREE_TRANSACTION_METHODS = frozenset((
 ))
 _WORLD_TRANSACTION_FIELDS = {
     "purchase_emergency_ration": ("treasury",),
+    "gov_in": ("treasury", "rev_week"),
+    "edit_cash": (),
+    "set_cash": (),
+    "print_money": ("treasury", "events", "_ev"),
+    "adjust_treasury": ("treasury",),
+    "set_treasury": ("treasury",),
+    "edit_business_cash": (),
     "deposit": (),
     "withdrawal": (),
     "payment": (),
+    "make_loan": ("loans",),
+    "loan_paid": ("loans",),
+    "default_loan": ("loans", "businesses", "events", "_ev"),
+    "buy_land": ("treasury", "rev_week", "events", "_ev"),
+    "buy_house": ("treasury", "rev_week", "loans", "events", "_ev"),
+    "found_business": (
+        "treasury", "rev_week", "loans", "businesses", "next_business_id",
+        "events", "_ev",
+    ),
+    "close_business": (
+        "businesses", "loans", "treasury", "rev_week", "events", "_ev",
+    ),
+    "migration_daily": ("citizens", "next_id", "events", "_ev"),
+    "yearly": ("treasury", "rev_week", "events", "_ev"),
     "weekly_start": ("treasury", "rev_ma", "rev_week"),
     "payroll": ("treasury", "rev_week"),
     "gig_market": ("treasury", "gig_count"),
@@ -39,7 +60,19 @@ _WORLD_TRANSACTION_FIELDS = {
     ),
     "adjust_prices": (),
 }
-_BUY_GOODS_TRANSACTION = object()
+_CUSTOM_WORLD_TRANSACTION = object()
+_TRADE_WORLD_EXTRA_FIELDS = {
+    "buy_goods": ("treasury", "rev_week", "sales_today", "next_trade_id"),
+    "buy_service": ("treasury", "rev_week", "sales_today", "next_trade_id"),
+    "buy_production_inputs": ("import_supply_remaining", "next_trade_id"),
+    "showroom_daily": ("next_trade_id",),
+    "shop_restock": ("next_trade_id",),
+    "buy_car": ("loans", "next_trade_id", "events", "_ev"),
+    "build_house": (
+        "treasury", "rev_week", "sales_today", "next_trade_id",
+        "houses", "events", "_ev",
+    ),
+}
 _SKIP_RELATED_TRANSACTION_METHODS = frozenset((
     "purchase_emergency_ration",
 ))
@@ -150,13 +183,15 @@ def _copy_transaction_field(name, value):
     return _copy_containers(value)
 
 
-def _capture_buy_goods_state(root, args, business_ids):
+def _capture_trade_world_state(root, args, business_ids, extra_fields):
     social_state = root.social_state
     relationships = social_state["relationships"]
     reputation = social_state["reputation"]
     events = social_state["events"]
     buyer = args[0] if args else None
     buyer_id = getattr(buyer, "id", None)
+    if buyer_id is None and hasattr(buyer, "owner"):
+        buyer_id = getattr(buyer.owner, "id", None)
     owner_ids = set()
     for business in root.businesses:
         if business_ids is not None and business.ledger_id not in business_ids:
@@ -181,9 +216,10 @@ def _capture_buy_goods_state(root, args, business_ids):
         }
 
     return {
+        "kind": "trade",
         "fields": {
-            name: _copy_containers(getattr(root, name))
-            for name in ("treasury", "rev_week", "sales_today", "next_trade_id")
+            name: _copy_transaction_field(name, getattr(root, name))
+            for name in extra_fields
         },
         "trade_contracts": deque(
             root.trade_contracts, maxlen=root.trade_contracts.maxlen
@@ -203,9 +239,28 @@ def _capture_buy_goods_state(root, args, business_ids):
     }
 
 
-def _restore_buy_goods_state(root, state):
+def _capture_monthly_world_state(root):
+    social_state = root.social_state
+    return {
+        "kind": "monthly",
+        "fields": {
+            name: _copy_transaction_field(name, getattr(root, name))
+            for name in (
+                "treasury", "rev_week", "house_index", "loans",
+                "businesses", "events", "_ev",
+            )
+        },
+        "social_state": social_state,
+        "organizations": _copy_containers(social_state["organizations"]),
+    }
+
+
+def _restore_custom_world_state(root, state):
     for name, value in state["fields"].items():
         setattr(root, name, value)
+    if state["kind"] == "monthly":
+        state["social_state"]["organizations"] = state["organizations"]
+        return
     root.trade_contracts = state["trade_contracts"]
 
     social_state = state["social_state"]
@@ -263,9 +318,7 @@ def _capture_transaction_state(root, args, citizen_ids, business_ids,
     else:
         if method_name == "migration_daily":
             add_domain_objects(root.citizens)
-            add_domain_objects(root.businesses)
             add_domain_objects(root.houses)
-            add_domain_objects(root.lots)
         if (include_all or citizen_ids is not None
                 or method_name not in _BUSINESS_ONLY_TRANSACTION_METHODS):
             for citizen in root.citizens:
@@ -307,11 +360,21 @@ def _capture_transaction_state(root, args, citizen_ids, business_ids,
     snapshots = []
     world_collections = {"citizens", "businesses", "houses", "loans"}
     for value in objects.values():
-        if value is root and method_name == "buy_goods":
+        if value is root and method_name in _TRADE_WORLD_EXTRA_FIELDS:
             snapshots.append((
                 value,
-                _capture_buy_goods_state(value, args, business_ids),
-                _BUY_GOODS_TRANSACTION,
+                _capture_trade_world_state(
+                    value, args, business_ids,
+                    _TRADE_WORLD_EXTRA_FIELDS[method_name],
+                ),
+                _CUSTOM_WORLD_TRANSACTION,
+            ))
+            continue
+        if value is root and method_name == "monthly":
+            snapshots.append((
+                value,
+                _capture_monthly_world_state(value),
+                _CUSTOM_WORLD_TRANSACTION,
             ))
             continue
         if value is root and method_name in _WORLD_TRANSACTION_FIELDS:
@@ -351,8 +414,8 @@ def _capture_transaction_state(root, args, citizen_ids, business_ids,
 def _restore_transaction_state(snapshot):
     object_states, random_states = snapshot
     for value, state, fields in object_states:
-        if fields is _BUY_GOODS_TRANSACTION:
-            _restore_buy_goods_state(value, state)
+        if fields is _CUSTOM_WORLD_TRANSACTION:
+            _restore_custom_world_state(value, state)
             continue
         if fields is None:
             value.__dict__.clear()

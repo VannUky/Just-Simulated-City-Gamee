@@ -3,9 +3,11 @@ windows.py -- jendela besar yang dibuka dari dock:
   PASAR (chart candlestick + panel kontrol pasar) · MAKRO (gauge) · KEBIJAKAN · USAHA · PROPERTI
 Setiap fungsi menerima `sc` (GameScene) dan `C` (Rect area isi jendela).
 """
+import csv
+from pathlib import Path
 import pygame
 
-from systems.ekonomi_core import POLICY_FIELDS, PRODUCTION_RECIPES, Policy, rp
+from systems.ekonomi_core import BUILD_COST, POLICY_FIELDS, PRODUCTION_RECIPES, Policy, rp
 from game.ui import (INK, CREAM, CREAM2, MUTED, GREEN, RED, BLUE, GOLD, WHITE,
                      SOFT_G, SOFT_R, SOFT_B, SOFT_Y, fmt_px)
 
@@ -316,6 +318,28 @@ def gauge_level(v, lo, hi):
     return "gauge_low" if v < lo else ("gauge_mid" if v < hi else "gauge_high")
 
 
+def export_macro_csv(sc):
+    w = sc.world
+    export_dir = Path(__file__).resolve().parent.parent / "exports"
+    try:
+        export_dir.mkdir(parents=True, exist_ok=True)
+        path = export_dir / f"rupiahville_seed_{w.seed}_day_{w.day}.csv"
+        keys = ("uang", "kekayaan", "nganggur", "gini", "ihk", "pdb",
+                "kas_kota", "penduduk", "emosi", "kriminal")
+        series = {k: list(w.series.get(k, ())) for k in keys}
+        rows = max((len(v) for v in series.values()), default=0)
+        with path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["titik"] + list(keys))
+            for i in range(rows):
+                writer.writerow([i] + [series[k][i] if i < len(series[k]) else "" for k in keys])
+        sc.app.notify(f"CSV DIEKSPOR: {path.name}")
+        return path
+    except OSError as err:
+        sc.app.notify(f"GAGAL EKSPOR CSV: {err}")
+        return None
+
+
 def macro_window(sc, C):
     ui, a, w = sc.ui, sc.a, sc.world
     S = w.series
@@ -358,6 +382,18 @@ def macro_window(sc, C):
         r = pygame.Rect(C.x + (i % 4) * (cw + 8), C.y + 204 + (i // 4) * (ch_h + 8), cw, ch_h)
         fmt = None if key in ("gini", "nganggur", "ihk", "penduduk", "emosi", "kriminal") else (lambda v: rp(v))
         ui.line_chart(r, [list(S[key])], [col], fmt, title=label, fill=True)
+    extra = pygame.Rect(C.x + 2 * (cw + 8), C.y + 204 + 2 * (ch_h + 8), cw * 2 + 8, ch_h)
+    ui.panel(extra, "dark", 1)
+    ui.bmp("RINGKASAN PERADABAN & DATA", (extra.x + 10, extra.y + 8), 1, SOFT_Y)
+    ui.text(
+        f"Dewasa {civilization['adults']} · Anak {civilization['children']} · Relasi {civilization['active_social_relations']}",
+        (extra.x + 10, extra.y + 26), WHITE, "xs",
+    )
+    ui.text(
+        f"Organisasi {civilization['active_organizations']} · Eksperimen {civilization['active_experiments']} · Observasi {civilization['knowledge_observations']}",
+        (extra.x + 10, extra.y + 42), (190, 192, 214), "xs",
+    )
+    ui.button((extra.x + 10, extra.bottom - 36, extra.w - 20, 28), "EKSPOR DATA MAKRO (.CSV)", lambda: export_macro_csv(sc), "new_city", 1)
 
 
 # ======================================================================= KEBIJAKAN
@@ -448,9 +484,11 @@ def biz_window(sc, C):
     off = ui.scroll_area("biz", area, len(biz) * rh)
     if sc.sel_biz not in biz:
         sc.sel_biz = biz[0] if biz else None
+    prev_clip = ui.screen.get_clip()
+    ui.screen.set_clip(area)
     for i, b in enumerate(biz):
         y = area.y + i * rh - off
-        if y < area.y or y + rh > area.bottom:
+        if y + rh <= area.y or y >= area.bottom:
             continue
         row = pygame.Rect(area.x, y, area.w - 8, rh - 2)
         sel = b is sc.sel_biz
@@ -465,6 +503,7 @@ def biz_window(sc, C):
         if ui.hot(row):
             pygame.draw.rect(ui.screen, INK, row, 1, border_radius=3)
         hit(sc, row, lambda b=b: setattr(sc, "sel_biz", b))
+    ui.screen.set_clip(prev_clip)
     ui.scrollbar("biz", area, len(biz) * rh)
     # detail
     D = pygame.Rect(C.x + 608, C.y + 48, C.w - 608, C.h - 48)
@@ -554,9 +593,11 @@ def house_window(sc, C):
     off = ui.scroll_area("house", area, len(hs) * rh)
     if sc.sel_house not in hs:
         sc.sel_house = hs[0] if hs else None
+    prev_clip = ui.screen.get_clip()
+    ui.screen.set_clip(area)
     for i, h in enumerate(hs):
         y = area.y + i * rh - off
-        if y < area.y or y + rh > area.bottom:
+        if y + rh <= area.y or y >= area.bottom:
             continue
         row = pygame.Rect(area.x, y, area.w - 8, rh - 2)
         sel = h is sc.sel_house
@@ -564,12 +605,14 @@ def house_window(sc, C):
         ui.screen.blit(pygame.transform.scale(a.building(f"house_{h.color_i}"), (24, 20)), (row.x + 4, row.y + 3))
         ui.text(f"#{i + 1}", (row.x + 34, row.y + 5), INK, "s")
         ui.text(f"{len(h.occupants)}/{h.cap}", (row.x + 96, row.y + 5), INK, "s")
-        ui.text(h.owner.first[:14] if h.owner else "KOTA", (row.x + 194, row.y + 5), BLUE if h.owner else MUTED, "s")
+        owner_label = h.owner.first[:14] if h.owner else ("BANK" if h.bank_owned else "KOTA")
+        ui.text(owner_label, (row.x + 194, row.y + 5), BLUE if h.owner else (RED if h.bank_owned else MUTED), "s")
         ui.text(rp(h.value), (row.x + 374, row.y + 5), INK, "s")
         ui.text(rp(h.rent_pp()), (row.x + 464, row.y + 5), INK, "s")
         if ui.hot(row):
             pygame.draw.rect(ui.screen, INK, row, 1, border_radius=3)
         hit(sc, row, lambda h=h: setattr(sc, "sel_house", h))
+    ui.screen.set_clip(prev_clip)
     ui.scrollbar("house", area, len(hs) * rh)
     D = pygame.Rect(C.x + 608, C.y + 48, C.w - 608, C.h - 48)
     ui.panel(D, "cream", 1)
@@ -579,7 +622,8 @@ def house_window(sc, C):
     if h is not None:
         ui.screen.blit(a.building(f"house_{h.color_i}"), (D.centerx - 32, D.y + 10))
         ui.text(f"Rumah #{hs.index(h) + 1}", (D.centerx, D.y + 66), INK, "m", "c")
-        ui.text(f"Pemilik: {h.owner.name if h.owner else 'Kota / pengembang'}"[:34], (D.centerx, D.y + 86), MUTED, "xs", "c")
+        owner_desc = h.owner.name if h.owner else ("Bank (sitaan)" if h.bank_owned else "Kota / pengembang")
+        ui.text(f"Pemilik: {owner_desc}"[:34], (D.centerx, D.y + 86), MUTED, "xs", "c")
         ui.text(f"Lahan {rp(h.land_value)} + bangunan {rp(h.structure_value)}",
                 (D.centerx, D.y + 98), MUTED, "xs", "c")
         ui.text("Penghuni:", (x, D.y + 120), INK, "s")
@@ -612,8 +656,16 @@ def house_window(sc, C):
     buyer = sc.sel
     vacant = sum(1 for lot in w.lots if lot.kind == "biz" and lot.building is None
                  and lot.land_owner is None)
-    contractors = sum(1 for business in w.businesses if business.kind == "builder"
-                     and business.cash >= 15_000_000 * 0.1)
+    ready_builders = [
+        business for business in w.businesses
+        if business.market_product == "construction"
+        and business.service_inventory.get("construction", 0.0) >= 1.0
+    ]
+    contractors = len(ready_builders)
+    min_build = (
+        min(b.price for b in ready_builders) * (1.0 + w.policy.tax_ppn)
+        if ready_builders else BUILD_COST * (1.0 + w.policy.tax_ppn)
+    )
     ui.text(f"Tanah kosong {vacant} · kontraktor siap {contractors}",
             (x, y), MUTED, "xs")
     y += 16
@@ -626,8 +678,8 @@ def house_window(sc, C):
     y += 28
     owns_land = buyer and any(lot.land_owner is buyer and lot.building is None for lot in w.lots)
     ui.button((x, y, wv, 24),
-              f"BANGUN RUMAH TERPISAH · {rp(15_000_000)}" if owns_land
+              f"BANGUN RUMAH TERPISAH · {rp(min_build)}" if owns_land
               else "BELI LAHAN DULU UNTUK MEMBANGUN",
               lambda: sc.app.notify("Rumah selesai dibangun." if owns_land and w.build_house(buyer)
-                                    else "Pembangunan gagal: perlu lahan sendiri dan kontraktor bermodal."),
+                                    else "Pembangunan gagal: perlu lahan sendiri dan kontraktor siap."),
               "new_city" if owns_land else "load_seed", 1)
